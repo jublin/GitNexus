@@ -38,6 +38,84 @@ import { extractRepoName, getCloneDir, cloneOrPull } from './git-clone.js';
 const _require = createRequire(import.meta.url);
 const pkg = _require('../../package.json');
 
+const DEFAULT_WORKSPACE_CONTAINER_DIR = '/workspace';
+
+const normalizePathSeparators = (value: string): string => value.replace(/\\/g, '/').replace(/\/+/g, '/');
+
+const trimTrailingSlashes = (value: string): string => {
+  if (value === '/') return value;
+  return value.replace(/\/+$/g, '');
+};
+
+const isWindowsAbsolutePath = (value: string): boolean => /^[A-Za-z]:[\\/]/.test(value);
+
+const pathHasTraversalSegment = (value: string): boolean =>
+  normalizePathSeparators(value).split('/').includes('..');
+
+const stripLeadingRelativeSegments = (value: string): string =>
+  value.replace(/^(?:(?:\.\.|\.)\/)+/g, '');
+
+const getWorkspaceContainerDir = (): string => {
+  const configured = process.env.GITNEXUS_WORKSPACE_CONTAINER_DIR?.trim();
+  const normalized = normalizePathSeparators(configured || DEFAULT_WORKSPACE_CONTAINER_DIR);
+  return path.posix.normalize(path.posix.isAbsolute(normalized) ? normalized : `/${normalized}`);
+};
+
+/**
+ * Normalize a user-provided analyze path for the process that will run the
+ * indexer. Docker users commonly paste a Windows host path into the browser,
+ * but the server can only read the bind mount inside the Linux container.
+ */
+export const normalizeAnalyzePathForServer = (rawPath: string): string => {
+  const trimmed = rawPath.trim();
+  const containerRoot = trimTrailingSlashes(getWorkspaceContainerDir());
+  const input = normalizePathSeparators(trimmed);
+
+  if (input === containerRoot || input.startsWith(`${containerRoot}/`)) {
+    return path.posix.normalize(input);
+  }
+
+  const hostRootRaw = process.env.GITNEXUS_WORKSPACE_HOST_DIR?.trim();
+  if (!hostRootRaw) return trimmed;
+
+  const hostRoot = trimTrailingSlashes(normalizePathSeparators(hostRootRaw));
+  if (!hostRoot) return trimmed;
+
+  const compareCaseInsensitive = isWindowsAbsolutePath(hostRoot) || isWindowsAbsolutePath(input);
+  const comparableInput = compareCaseInsensitive ? input.toLowerCase() : input;
+  const comparableHostRoot = compareCaseInsensitive ? hostRoot.toLowerCase() : hostRoot;
+
+  if (
+    comparableInput === comparableHostRoot ||
+    comparableInput.startsWith(`${comparableHostRoot}/`)
+  ) {
+    const relativePath = input.slice(hostRoot.length).replace(/^\/+/, '');
+    return relativePath
+      ? path.posix.join(containerRoot, ...relativePath.split('/').filter(Boolean))
+      : containerRoot;
+  }
+
+  if (!path.posix.isAbsolute(hostRoot) && !isWindowsAbsolutePath(hostRoot)) {
+    const hostSuffix = stripLeadingRelativeSegments(hostRoot);
+    const comparableHostSuffix = compareCaseInsensitive ? hostSuffix.toLowerCase() : hostSuffix;
+    const suffixStart = comparableInput.lastIndexOf(comparableHostSuffix);
+    if (
+      comparableHostSuffix &&
+      suffixStart >= 0 &&
+      (suffixStart === 0 || comparableInput[suffixStart - 1] === '/') &&
+      (comparableInput.length === suffixStart + comparableHostSuffix.length ||
+        comparableInput[suffixStart + comparableHostSuffix.length] === '/')
+    ) {
+      const relativePath = input.slice(suffixStart + hostSuffix.length).replace(/^\/+/, '');
+      return relativePath
+        ? path.posix.join(containerRoot, ...relativePath.split('/').filter(Boolean))
+        : containerRoot;
+    }
+  }
+
+  return trimmed;
+};
+
 /**
  * Determine whether an HTTP Origin header value is allowed by CORS policy.
  *
@@ -695,7 +773,15 @@ export const createServer = async (port: number, host: string = '127.0.0.1') => 
     } else {
       launchContext = 'global';
     }
-    res.json({ version: pkg.version, launchContext, nodeVersion: process.version });
+    res.json({
+      version: pkg.version,
+      launchContext,
+      nodeVersion: process.version,
+      workspace: {
+        hostPath: process.env.GITNEXUS_WORKSPACE_HOST_DIR ?? null,
+        containerPath: getWorkspaceContainerDir(),
+      },
+    });
   });
 
   // List all registered repos
@@ -1244,14 +1330,18 @@ export const createServer = async (port: number, host: string = '127.0.0.1') => 
   // POST /api/analyze — start a new analysis job
   app.post('/api/analyze', async (req, res) => {
     try {
-      const { url: repoUrl, path: repoLocalPath, force, embeddings, dropEmbeddings } = req.body;
+      const { url: repoUrl, path: rawRepoLocalPath, force, embeddings, dropEmbeddings } = req.body;
+      const repoLocalPath =
+        typeof rawRepoLocalPath === 'string'
+          ? normalizeAnalyzePathForServer(rawRepoLocalPath)
+          : rawRepoLocalPath;
 
       // Input type validation
       if (repoUrl !== undefined && typeof repoUrl !== 'string') {
         res.status(400).json({ error: '"url" must be a string' });
         return;
       }
-      if (repoLocalPath !== undefined && typeof repoLocalPath !== 'string') {
+      if (rawRepoLocalPath !== undefined && typeof rawRepoLocalPath !== 'string') {
         res.status(400).json({ error: '"path" must be a string' });
         return;
       }
@@ -1261,13 +1351,22 @@ export const createServer = async (port: number, host: string = '127.0.0.1') => 
         return;
       }
 
-      // Path validation: require absolute path, reject traversal (e.g. /tmp/../etc/passwd)
+      // Path validation: require an absolute server-visible path and reject traversal.
       if (repoLocalPath) {
-        if (!path.isAbsolute(repoLocalPath)) {
-          res.status(400).json({ error: '"path" must be an absolute path' });
+        if (pathHasTraversalSegment(rawRepoLocalPath)) {
+          res.status(400).json({ error: '"path" must not contain traversal sequences' });
           return;
         }
-        if (path.normalize(repoLocalPath) !== path.resolve(repoLocalPath)) {
+        if (!path.isAbsolute(repoLocalPath)) {
+          const containerPath = getWorkspaceContainerDir();
+          res.status(400).json({
+            error:
+              `"path" must be an absolute path visible to the GitNexus server. ` +
+              `For Docker, mount the repo with WORKSPACE_DIR and use ${containerPath}/<repo>.`,
+          });
+          return;
+        }
+        if (pathHasTraversalSegment(repoLocalPath)) {
           res.status(400).json({ error: '"path" must not contain traversal sequences' });
           return;
         }

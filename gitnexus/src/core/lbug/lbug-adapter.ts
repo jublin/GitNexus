@@ -1143,6 +1143,9 @@ export const getEmbeddingTableName = (): string => EMBEDDING_TABLE_NAME;
 // Full-Text Search (FTS) Functions
 // ============================================================================
 
+export const isFTSExtensionDisabled = (): boolean =>
+  ['1', 'true', 'yes'].includes(String(process.env.GITNEXUS_DISABLE_FTS ?? '').toLowerCase());
+
 /**
  * Load the FTS extension on the supplied connection (or the singleton
  * writable connection when none is given).
@@ -1159,6 +1162,7 @@ export const loadFTSExtension = async (
   targetConn?: lbug.Connection,
   opts: ExtensionEnsureOptions = {},
 ): Promise<boolean> => {
+  if (isFTSExtensionDisabled()) return false;
   const useModuleState = targetConn === undefined;
   if (useModuleState && ftsLoaded) return true;
 

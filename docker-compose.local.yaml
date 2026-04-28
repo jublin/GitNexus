@@ -1,0 +1,18 @@
+services:
+  gitnexus-server:
+    image: ${LOCAL_SERVER_IMAGE:-gitnexus-server:local}
+    build:
+      context: .
+      dockerfile: Dockerfile.cli
+
+  gitnexus-web:
+    image: ${LOCAL_WEB_IMAGE:-gitnexus-web:local}
+    build:
+      context: .
+      dockerfile: Dockerfile.web
+
+  gitnexus-workspace:
+    image: ${LOCAL_SERVER_IMAGE:-gitnexus-server:local}
+    build:
+      context: .
+      dockerfile: Dockerfile.cli

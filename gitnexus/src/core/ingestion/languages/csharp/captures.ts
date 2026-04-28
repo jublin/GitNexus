@@ -61,38 +61,48 @@ export function emitCsharpScopeCaptures(
     recordCacheHit();
   }
 
-  const rawMatches = getCsharpScopeQuery().matches(tree.rootNode);
-  const out: CaptureMatch[] = [];
+  const parsedTree = tree;
+  const rawMatches = withCsharpCaptureContext('running scope query', () =>
+    getCsharpScopeQuery().matches(parsedTree.rootNode),
+  );
+  const out: CaptureMatch[] = [syntheticModuleScope(sourceText, parsedTree.rootNode)];
 
   for (const m of rawMatches) {
-    // Group captures by their tag name. Tree-sitter strips the leading
-    // `@`; we put it back so the central extractor's prefix lookups
-    // (`@scope.`, `@declaration.`, …) work.
-    const grouped: Record<string, Capture> = {};
-    for (const c of m.captures) {
-      const tag = '@' + c.name;
-      grouped[tag] = nodeToCapture(tag, c.node);
-    }
-    if (Object.keys(grouped).length === 0) continue;
-
-    // Decompose each `using_directive` so `interpretCsharpImport` sees
-    // the kind/source/name/alias markers it consumes. Raw query match
-    // only carries the @import.statement anchor.
-    if (grouped['@import.statement'] !== undefined) {
-      const stmtCapture = grouped['@import.statement'];
-      const stmtNode = findNodeAtRange(tree.rootNode, stmtCapture.range, 'using_directive');
-      if (stmtNode !== null) {
-        const decomposed = splitUsingDirective(stmtNode);
-        if (decomposed !== null) {
-          out.push(decomposed);
-          continue;
-        }
+    let grouped: Record<string, Capture> = {};
+    try {
+      // Group captures by their tag name. Tree-sitter strips the leading
+      // `@`; we put it back so the central extractor's prefix lookups
+      // (`@scope.`, `@declaration.`, …) work.
+      for (const c of m.captures) {
+        const tag = '@' + c.name;
+        grouped[tag] = nodeToCapture(tag, c.node);
       }
-      // Defensive fallback: emit the raw match so the extractor at
-      // least sees an anchor, even without markers.
-      out.push(grouped);
-      continue;
-    }
+      if (Object.keys(grouped).length === 0) continue;
+
+      if (grouped['@scope.module'] !== undefined) {
+        continue;
+      }
+
+      normalizeNamespaceScope(grouped, parsedTree.rootNode);
+
+      // Decompose each `using_directive` so `interpretCsharpImport` sees
+      // the kind/source/name/alias markers it consumes. Raw query match
+      // only carries the @import.statement anchor.
+      if (grouped['@import.statement'] !== undefined) {
+        const stmtCapture = grouped['@import.statement'];
+        const stmtNode = findNodeAtRange(parsedTree.rootNode, stmtCapture.range, 'using_directive');
+        if (stmtNode !== null) {
+          const decomposed = splitUsingDirective(stmtNode);
+          if (decomposed !== null) {
+            out.push(decomposed);
+            continue;
+          }
+        }
+        // Defensive fallback: emit the raw match so the extractor at
+        // least sees an anchor, even without markers.
+        out.push(grouped);
+        continue;
+      }
 
     // Synthesize `this` / `base` receiver type-bindings on every
     // instance method-like. Tree-sitter can't cleanly express "the
@@ -103,7 +113,7 @@ export function emitCsharpScopeCaptures(
     if (grouped['@scope.function'] !== undefined) {
       out.push(grouped);
       const anchor = grouped['@scope.function']!;
-      const fnNode = findFunctionNode(tree.rootNode, anchor.range);
+      const fnNode = findFunctionNode(parsedTree.rootNode, anchor.range);
       if (fnNode !== null) {
         for (const synth of synthesizeCsharpReceiverBinding(fnNode)) {
           out.push(synth);
@@ -119,7 +129,7 @@ export function emitCsharpScopeCaptures(
     const declTag = FUNCTION_DECL_TAGS.find((t) => grouped[t] !== undefined);
     if (declTag !== undefined) {
       const anchor = grouped[declTag]!;
-      const fnNode = findFunctionNode(tree.rootNode, anchor.range);
+      const fnNode = findFunctionNode(parsedTree.rootNode, anchor.range);
       if (fnNode !== null) {
         const arity = computeCsharpArityMetadata(fnNode);
         if (arity.parameterCount !== undefined) {
@@ -158,8 +168,8 @@ export function emitCsharpScopeCaptures(
     if (callTag !== undefined && grouped['@reference.arity'] === undefined) {
       const anchor = grouped[callTag]!;
       const callNode =
-        findNodeAtRange(tree.rootNode, anchor.range, 'invocation_expression') ??
-        findNodeAtRange(tree.rootNode, anchor.range, 'object_creation_expression');
+        findNodeAtRange(parsedTree.rootNode, anchor.range, 'invocation_expression') ??
+        findNodeAtRange(parsedTree.rootNode, anchor.range, 'object_creation_expression');
       if (callNode !== null) {
         const argList = callNode.childForFieldName('arguments');
         const args =
@@ -200,16 +210,86 @@ export function emitCsharpScopeCaptures(
     ) {
       const anchor = grouped['@declaration.class'] ?? grouped['@declaration.record']!;
       const typeNode =
-        findNodeAtRange(tree.rootNode, anchor.range, 'class_declaration') ??
-        findNodeAtRange(tree.rootNode, anchor.range, 'record_declaration');
+        findNodeAtRange(parsedTree.rootNode, anchor.range, 'class_declaration') ??
+        findNodeAtRange(parsedTree.rootNode, anchor.range, 'record_declaration');
       if (typeNode !== null) {
         const synth = synthesizePrimaryConstructor(typeNode);
         if (synth !== null) out.push(synth);
       }
     }
+    } catch (err) {
+      throwCsharpCaptureError('processing query match', err, grouped);
+    }
   }
 
   return out;
+}
+
+function withCsharpCaptureContext<T>(stage: string, fn: () => T): T {
+  try {
+    return fn();
+  } catch (err) {
+    throwCsharpCaptureError(stage, err);
+  }
+}
+
+function throwCsharpCaptureError(
+  stage: string,
+  err: unknown,
+  grouped?: Record<string, Capture>,
+): never {
+  const detail = err instanceof Error ? err.message : String(err);
+  const tags = grouped === undefined ? '' : ` tags=${Object.keys(grouped).sort().join(',')}`;
+  const ranges =
+    grouped === undefined
+      ? ''
+      : ` ranges=${Object.entries(grouped)
+          .map(([tag, cap]) => `${tag}:${formatRange(cap)}`)
+          .join(';')}`;
+  throw new Error(`C# scope capture failed while ${stage}: ${detail}${tags}${ranges}`);
+}
+
+function formatRange(cap: Capture): string {
+  return `${cap.range.startLine}:${cap.range.startCol}-${cap.range.endLine}:${cap.range.endCol}`;
+}
+
+function syntheticModuleScope(sourceText: string, rootNode: SyntaxNode): CaptureMatch {
+  return {
+    '@scope.module': {
+      name: '@scope.module',
+      range: {
+        startLine: 1,
+        startCol: 0,
+        endLine: rootNode.endPosition.row + 2,
+        endCol: 0,
+      },
+      text: sourceText,
+    },
+  };
+}
+
+function normalizeNamespaceScope(
+  grouped: Record<string, Capture>,
+  rootNode: SyntaxNode,
+): void {
+  const namespaceScope = grouped['@scope.namespace'];
+  if (namespaceScope === undefined) return;
+
+  const fileScopedNamespace = findNodeAtRange(
+    rootNode,
+    namespaceScope.range,
+    'file_scoped_namespace_declaration',
+  );
+  if (fileScopedNamespace === null) return;
+
+  grouped['@scope.namespace'] = {
+    ...namespaceScope,
+    range: {
+      ...namespaceScope.range,
+      endLine: rootNode.endPosition.row + 1,
+      endCol: rootNode.endPosition.column,
+    },
+  };
 }
 
 /** C# 12 primary constructor: `class X(a, b) { }` / `record X(a, b)`.

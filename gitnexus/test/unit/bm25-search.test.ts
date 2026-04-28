@@ -14,8 +14,10 @@ vi.mock('../../src/core/lbug/lbug-adapter.js', async (importOriginal) => {
 // `searchFTSFromLbug`. We mock it so we can drive the executor without
 // spinning up a real LadybugDB pool.
 const mockExecuteQuery = vi.fn();
+const mockEnsureFTSExtension = vi.fn().mockResolvedValue(true);
 vi.mock('../../src/core/lbug/pool-adapter.js', () => ({
   executeQuery: (repoId: string, cypher: string) => mockExecuteQuery(repoId, cypher),
+  ensureFTSExtension: (repoId: string) => mockEnsureFTSExtension(repoId),
   addPoolCloseListener: vi.fn(),
 }));
 
@@ -206,6 +208,8 @@ describe('BM25 search', () => {
 
     beforeEach(() => {
       mockExecuteQuery.mockReset();
+      mockEnsureFTSExtension.mockReset();
+      mockEnsureFTSExtension.mockResolvedValue(true);
     });
 
     it('queries existing FTS indexes without issuing CREATE_FTS_INDEX', async () => {
@@ -245,6 +249,16 @@ describe('BM25 search', () => {
         'Method',
         'Interface',
       ]);
+    });
+
+    it('returns empty results without creating indexes when the pool cannot load FTS', async () => {
+      mockEnsureFTSExtension.mockResolvedValue(false);
+      mockExecuteQuery.mockResolvedValue([]);
+
+      const results = await searchFTSFromLbug('anything', 5, REPO);
+
+      expect(results).toEqual([]);
+      expect(mockExecuteQuery).not.toHaveBeenCalled();
     });
   });
 });

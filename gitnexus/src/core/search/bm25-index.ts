@@ -73,8 +73,10 @@ export const searchFTSFromLbug = async (
     // IMPORTANT: FTS queries run sequentially to avoid connection contention.
     // The MCP pool supports multiple connections, but FTS is best run serially.
     const poolMod = await import('../lbug/pool-adapter.js');
-    const { executeQuery } = poolMod;
+    const { executeQuery, ensureFTSExtension } = poolMod;
     const executor = (cypher: string) => executeQuery(repoId, cypher);
+    const ftsReady = await ensureFTSExtension(repoId);
+    if (!ftsReady) return [];
 
     for (const { table, indexName } of FTS_INDEXES) {
       resultsByIndex.push(await queryFTSViaExecutor(executor, table, indexName, query, limit));

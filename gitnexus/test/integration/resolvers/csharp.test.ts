@@ -1,7 +1,7 @@
 /**
  * C#: heritage resolution via base_list + ambiguous namespace-import refusal
  */
-import { describe, expect, beforeAll } from 'vitest';
+import { describe, expect, beforeAll, afterAll, vi } from 'vitest';
 import path from 'path';
 import {
   FIXTURES,
@@ -95,6 +95,32 @@ describe('C# heritage resolution', () => {
       expect(target).toBeDefined();
       expect(target!.label).not.toBe('Property');
     }
+  });
+});
+
+describe('C# scope range regression', () => {
+  let result: PipelineResult;
+  const warnings: string[] = [];
+  let warnSpy: ReturnType<typeof vi.spyOn>;
+
+  beforeAll(async () => {
+    warnSpy = vi.spyOn(console, 'warn').mockImplementation((message?: unknown) => {
+      warnings.push(String(message));
+    });
+    result = await runPipelineFromRepo(path.join(FIXTURES, 'csharp-scope-ranges'), () => {});
+  }, 60000);
+
+  afterAll(() => {
+    warnSpy?.mockRestore();
+  });
+
+  it('indexes block, file-scoped, and designer namespaces without scope warnings', () => {
+    expect(getNodesByLabel(result, 'Class')).toEqual([
+      'AppSettings',
+      'Form1',
+      'UserDefinedDataDto',
+    ]);
+    expect(warnings.join('\n')).not.toContain("Only 'Module' scopes may be root-level");
   });
 });
 

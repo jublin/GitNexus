@@ -10,6 +10,7 @@ import fs from 'fs/promises';
 import { realpathSync } from 'fs';
 import path from 'path';
 import os from 'os';
+import { createHash } from 'crypto';
 import { getInferredRepoName } from './git.js';
 
 /**
@@ -97,12 +98,31 @@ export interface RegistryEntry {
 
 const GITNEXUS_DIR = '.gitnexus';
 
+const sanitizeStorageName = (name: string): string =>
+  name.replace(/[^A-Za-z0-9._-]+/g, '-').replace(/^-+|-+$/g, '') || 'repo';
+
+const getExternalIndexRoot = (): string | undefined => {
+  const configured = process.env.GITNEXUS_INDEX_ROOT?.trim();
+  return configured ? path.resolve(configured) : undefined;
+};
+
+const getExternalStoragePath = (repoPath: string, root: string): string => {
+  const canonicalPath = canonicalizePath(repoPath);
+  const hash = createHash('sha256').update(canonicalPath).digest('hex').slice(0, 16);
+  const name = sanitizeStorageName(path.basename(canonicalPath));
+  return path.join(root, `${name}-${hash}`);
+};
+
 // ─── Local Storage Helpers ─────────────────────────────────────────────
 
 /**
  * Get the .gitnexus storage path for a repository
  */
 export const getStoragePath = (repoPath: string): string => {
+  const externalRoot = getExternalIndexRoot();
+  if (externalRoot) {
+    return getExternalStoragePath(repoPath, externalRoot);
+  }
   return path.join(path.resolve(repoPath), GITNEXUS_DIR);
 };
 
@@ -563,8 +583,8 @@ export class RegistryAmbiguousTargetError extends Error {
 
 /**
  * Thrown by {@link assertSafeStoragePath} when a registry entry's
- * `storagePath` does NOT point at the expected `<entry.path>/.gitnexus`
- * subfolder. CLI destructive commands (`remove`, `clean --all`) should
+ * `storagePath` does NOT point at the expected storage location for
+ * `entry.path`. CLI destructive commands (`remove`, `clean --all`) should
  * catch this and exit non-zero without deleting anything — the usual
  * cause is a corrupted or hand-edited `~/.gitnexus/registry.json`, and
  * proceeding would mean `fs.rm(recursive: true)` on whatever odd path
@@ -579,7 +599,7 @@ export class UnsafeStoragePathError extends Error {
   ) {
     super(
       `Refusing to remove storage path for safety: expected ` +
-        `"${expectedStoragePath}" under the repo's .gitnexus subfolder, ` +
+        `"${expectedStoragePath}" for the repo, ` +
         `but the registry entry has "${actualStoragePath}". ` +
         `This usually means the registry entry is corrupted or was ` +
         `hand-edited. Delete the entry manually from ~/.gitnexus/registry.json ` +
@@ -592,8 +612,8 @@ export class UnsafeStoragePathError extends Error {
 /**
  * Guard rail for destructive CLI paths (`remove` #664,
  * `clean --all` #258, future MCP `remove` tool): verify that a
- * registry entry's `storagePath` is the canonical `<repo>/.gitnexus`
- * subfolder of its `path`. If not, throw {@link UnsafeStoragePathError}
+ * registry entry's `storagePath` is the canonical storage location for
+ * its `path`. If not, throw {@link UnsafeStoragePathError}
  * so the caller exits without touching disk.
  *
  * Why this exists (#1003 review — @magyargergo):
@@ -619,7 +639,7 @@ export class UnsafeStoragePathError extends Error {
  * comparison shape used elsewhere in this module.
  */
 export const assertSafeStoragePath = (entry: RegistryEntry): void => {
-  const expected = path.join(path.resolve(entry.path), '.gitnexus');
+  const expected = getStoragePath(entry.path);
   const actual = path.resolve(entry.storagePath);
   const matches =
     process.platform === 'win32'

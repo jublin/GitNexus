@@ -49,11 +49,25 @@ export function extractParsedFile(
     const captures = provider.emitScopeCaptures(sourceText, filePath, cachedTree);
     return extractScope(captures, filePath, provider);
   } catch (err) {
-    const message = `scope extraction failed for ${filePath}: ${
-      err instanceof Error ? err.message : String(err)
-    }`;
+    const message = formatScopeExtractionWarning(filePath, err);
     if (onWarn !== undefined) onWarn(message);
     else console.warn(message);
     return undefined;
   }
+}
+
+function formatScopeExtractionWarning(filePath: string, err: unknown): string {
+  const detail = err instanceof Error ? err.message : String(err);
+  const base = `scope extraction failed for ${filePath}: ${detail}`;
+  if (!scopeDebugEnabled() || !(err instanceof Error) || !err.stack) return base;
+  return `${base}\n${err.stack}`;
+}
+
+function scopeDebugEnabled(): boolean {
+  return (
+    process.env.GITNEXUS_SCOPE_DEBUG === '1' ||
+    process.env.GITNEXUS_SCOPE_DEBUG === 'true' ||
+    process.env.GITNEXUS_DEBUG_SCOPE === '1' ||
+    process.env.GITNEXUS_DEBUG_SCOPE === 'true'
+  );
 }

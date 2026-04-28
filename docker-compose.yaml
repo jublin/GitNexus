@@ -17,9 +17,14 @@ services:
       # expose `.git`, `.env`, and CI secrets to the container.
       # Override with `WORKSPACE_DIR=/abs/path/to/your/repos`.
       - ${WORKSPACE_DIR:-./workspace}:/workspace:ro
+    environment:
+      GITNEXUS_WORKSPACE_HOST_DIR: ${WORKSPACE_DIR:-./workspace}
+      GITNEXUS_WORKSPACE_CONTAINER_DIR: /workspace
+      GITNEXUS_INDEX_ROOT: /data/gitnexus/indexes
+      GITNEXUS_DISABLE_FTS: ${GITNEXUS_DISABLE_FTS:-}
     restart: unless-stopped
     healthcheck:
-      test: ['CMD', 'curl', '-fsS', 'http://localhost:4747/api/heartbeat']
+      test: ['CMD', 'curl', '-fsS', 'http://localhost:4747/api/info']
       interval: 30s
       timeout: 5s
       retries: 3
@@ -40,6 +45,24 @@ services:
       timeout: 5s
       retries: 3
       start_period: 10s
+
+  gitnexus-workspace:
+    image: ${SERVER_IMAGE:-ghcr.io/abhigyanpatwari/gitnexus:latest}
+    container_name: ${WORKSPACE_CONTAINER_NAME:-gitnexus-workspace}
+    profiles:
+      - workspace
+    volumes:
+      - gitnexus-data:/data/gitnexus:ro
+      - ${WORKSPACE_DIR:-./workspace}:/workspace:ro
+    working_dir: /workspace
+    entrypoint: ['sh', '-lc']
+    command:
+      - |
+        echo "Workspace mounted at /workspace"
+        echo "GitNexus data mounted read-only at /data/gitnexus"
+        echo "Attach with: docker compose exec gitnexus-workspace sh"
+        sleep infinity
+    restart: unless-stopped
 
 volumes:
   gitnexus-data:

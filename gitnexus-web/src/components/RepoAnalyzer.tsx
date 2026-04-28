@@ -331,7 +331,9 @@ export const RepoAnalyzer = ({ variant, onComplete, onCancel }: RepoAnalyzerProp
                 }
               }}
               disabled={isLoading}
-              placeholder={isWindows ? 'C:\\Users\\you\\project' : '/home/you/project'}
+              placeholder={
+                isWindows ? 'C:\\Users\\you\\project or /workspace/project' : '/workspace/project'
+              }
               autoComplete="off"
               spellCheck={false}
               className="flex-1 border-none bg-transparent font-mono text-sm text-text-primary outline-none placeholder:text-text-muted disabled:opacity-50"
@@ -353,7 +355,7 @@ export const RepoAnalyzer = ({ variant, onComplete, onCancel }: RepoAnalyzerProp
                 const rel = files[0].webkitRelativePath;
                 const folderName = rel.split('/')[0];
                 if (folderName) {
-                  setLocalPath(folderName);
+                  setLocalPath(`/workspace/${folderName}`);
                   setValidationError(null);
                 }
               }
@@ -369,6 +371,11 @@ export const RepoAnalyzer = ({ variant, onComplete, onCancel }: RepoAnalyzerProp
             <FolderOpen className="h-3.5 w-3.5" />
             Browse for folder
           </button>
+          <p className="text-xs leading-relaxed text-text-muted">
+            Docker Compose reads local repos through the workspace mount. Set WORKSPACE_DIR to the
+            host parent folder, then enter /workspace/&lt;repo&gt;. Browser folder selection cannot
+            expose the real absolute host path.
+          </p>
         </div>
       )}
 

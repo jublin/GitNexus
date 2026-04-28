@@ -142,6 +142,31 @@ describe('extractParsedFile', () => {
       expect(warnings[0]).toContain('provider boom');
     });
 
+    it('includes stack details in warnings when scope debug is enabled', () => {
+      const previous = process.env.GITNEXUS_SCOPE_DEBUG;
+      process.env.GITNEXUS_SCOPE_DEBUG = '1';
+      const warnings: string[] = [];
+      const provider = fakeProvider({
+        emitScopeCaptures: () => {
+          throw new Error('provider boom');
+        },
+      });
+
+      try {
+        const result = extractParsedFile(provider, 'src', 'path/to/file.ts', (msg) => {
+          warnings.push(msg);
+        });
+
+        expect(result).toBeUndefined();
+        expect(warnings).toHaveLength(1);
+        expect(warnings[0]).toContain('provider boom');
+        expect(warnings[0]).toContain('Error: provider boom');
+      } finally {
+        if (previous === undefined) delete process.env.GITNEXUS_SCOPE_DEBUG;
+        else process.env.GITNEXUS_SCOPE_DEBUG = previous;
+      }
+    });
+
     it('returns undefined when ScopeExtractor throws (missing Module scope)', () => {
       // Emits a Class scope but no Module — extractor throws; helper
       // swallows and returns undefined. Legacy parsing on the same file

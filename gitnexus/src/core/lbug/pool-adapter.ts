@@ -32,6 +32,8 @@ interface PoolEntry {
   dbPath: string;
   /** Set to true when the pool entry is closed — checkin will close orphaned connections */
   closed: boolean;
+  /** FTS is loaded lazily only when a keyword search needs it. */
+  ftsLoaded: boolean;
 }
 
 const pool = new Map<string, PoolEntry>();
@@ -351,23 +353,14 @@ async function doInitLbug(repoId: string, dbPath: string): Promise<void> {
     preWarmActive = false;
   }
 
-  // Load FTS extension once per shared Database.
-  // Done BEFORE pool registration so no concurrent checkout can grab
-  // the connection while the async FTS load is in progress.
-  // policy: 'load-only' — the read pool must never trigger a network
-  // install; analyze owns extension installation. If LOAD fails, search
-  // features degrade gracefully and the user-facing query path proceeds.
-  if (!shared.ftsLoaded) {
-    shared.ftsLoaded = await loadFTSExtension(available[0], { policy: 'load-only' });
-  }
-
+  // Load VECTOR extension once per shared Database for semantic search support.
   if (!shared.vectorLoaded) {
     shared.vectorLoaded = await loadVectorExtension(available[0], { policy: 'load-only' });
   }
 
-  // Register pool entry only after all connections are pre-warmed and FTS is
-  // loaded.  Concurrent executeQuery calls see either "not initialized"
-  // (and throw cleanly) or a fully ready pool — never a half-built one.
+  // Register pool entry only after all connections are pre-warmed. FTS is
+  // loaded lazily by keyword search so normal graph/group queries do not depend
+  // on the optional native extension.
   pool.set(repoId, {
     db,
     available,
@@ -376,6 +369,7 @@ async function doInitLbug(repoId: string, dbPath: string): Promise<void> {
     lastUsed: Date.now(),
     dbPath,
     closed: false,
+    ftsLoaded: shared.ftsLoaded,
   });
   ensureIdleTimer();
 }
@@ -423,13 +417,7 @@ export async function initLbugWithDb(
     preWarmActive = false;
   }
 
-  // Load FTS extension if not already loaded on this Database.
-  // policy: 'load-only' — same contract as initLbug above; the read pool
-  // must not block on a network install during query execution.
-  if (!shared.ftsLoaded) {
-    shared.ftsLoaded = await loadFTSExtension(available[0], { policy: 'load-only' });
-  }
-
+  // Load VECTOR extension for semantic search support
   if (!shared.vectorLoaded) {
     shared.vectorLoaded = await loadVectorExtension(available[0], { policy: 'load-only' });
   }
@@ -442,6 +430,7 @@ export async function initLbugWithDb(
     lastUsed: Date.now(),
     dbPath,
     closed: false,
+    ftsLoaded: shared.ftsLoaded,
   });
   ensureIdleTimer();
 }
@@ -613,6 +602,35 @@ export const closeLbug = async (repoId?: string): Promise<void> => {
  * Check if a specific repo's pool is active
  */
 export const isLbugReady = (repoId: string): boolean => pool.has(repoId);
+
+/**
+ * Lazily load FTS for callers that actually need keyword search. Normal graph,
+ * group, and impact queries should not pay for or fail on the native extension.
+ */
+export const ensureFTSExtension = async (repoId: string): Promise<boolean> => {
+  const entry = pool.get(repoId);
+  if (!entry) {
+    throw new Error(`LadybugDB not initialized for repo "${repoId}". Call initLbug first.`);
+  }
+  if (entry.ftsLoaded) return true;
+
+  entry.lastUsed = Date.now();
+
+  const conn = await checkout(entry);
+  silenceStdout();
+  activeQueryCount++;
+  try {
+    const loaded = await loadFTSExtension(conn, { policy: 'load-only' });
+    entry.ftsLoaded = loaded;
+    const shared = dbCache.get(entry.dbPath);
+    if (shared) shared.ftsLoaded = loaded;
+    return loaded;
+  } finally {
+    activeQueryCount--;
+    restoreStdout();
+    checkin(entry, conn);
+  }
+};
 
 /** Regex to detect write operations in user-supplied Cypher queries.
  * Note: CALL is NOT blocked — it's used for read-only FTS (CALL QUERY_FTS_INDEX)

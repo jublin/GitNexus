@@ -9,6 +9,8 @@
 
 import { describe, it, expect } from 'vitest';
 import { emitCsharpScopeCaptures } from '../../../../src/core/ingestion/languages/csharp/captures.js';
+import { csharpProvider } from '../../../../src/core/ingestion/languages/csharp.js';
+import { extractParsedFile } from '../../../../src/core/ingestion/scope-extractor-bridge.js';
 
 function tagsFor(src: string): string[][] {
   const matches = emitCsharpScopeCaptures(src, 'test.cs');
@@ -46,6 +48,19 @@ describe('emitCsharpScopeCaptures — scopes', () => {
     expect(match!['@declaration.name'].text).toBe('AfterPadding');
   });
 
+  it('emits exactly one synthetic module that contains a whole-file namespace', () => {
+    const src = 'namespace Acme.Common.Settings\n{\n    public class AppSettings { }\n}';
+    const parsed = extractParsedFile(csharpProvider, src, 'src/Acme.Common/Settings/AppSettings.cs');
+
+    expect(parsed).toBeDefined();
+    const moduleScope = parsed!.scopes.find((s) => s.kind === 'Module');
+    const namespaceScope = parsed!.scopes.find((s) => s.kind === 'Namespace');
+    expect(moduleScope).toBeDefined();
+    expect(namespaceScope).toBeDefined();
+    expect(namespaceScope!.parent).toBe(moduleScope!.id);
+    expect(parsed!.scopes.filter((s) => s.kind === 'Module')).toHaveLength(1);
+  });
+
   it('captures block-scoped namespaces as @scope.namespace', () => {
     const all = tagsFor('namespace Foo.Bar { class A { } }');
     expect(all.some((t) => t.includes('@scope.namespace'))).toBe(true);
@@ -54,6 +69,31 @@ describe('emitCsharpScopeCaptures — scopes', () => {
   it('captures file-scoped namespaces as @scope.namespace', () => {
     const all = tagsFor('namespace Foo.Bar;\nclass A { }');
     expect(all.some((t) => t.includes('@scope.namespace'))).toBe(true);
+  });
+
+  it('extends file-scoped namespace scope through following declarations', () => {
+    const src = 'namespace Foo.Bar;\npublic class A { public void M() { } }';
+    const parsed = extractParsedFile(csharpProvider, src, 'src/A.cs');
+
+    expect(parsed).toBeDefined();
+    const namespaceScope = parsed!.scopes.find((s) => s.kind === 'Namespace');
+    const classScope = parsed!.scopes.find((s) => s.kind === 'Class');
+    expect(namespaceScope).toBeDefined();
+    expect(classScope).toBeDefined();
+    expect(classScope!.parent).toBe(namespaceScope!.id);
+  });
+
+  it('keeps leading using directives at module scope before a block namespace', () => {
+    const src = 'using System;\nnamespace Foo.Bar\n{\n    public class A { }\n}';
+    const parsed = extractParsedFile(csharpProvider, src, 'src/A.cs');
+
+    expect(parsed).toBeDefined();
+    expect(parsed!.parsedImports).toHaveLength(1);
+    const namespaceScope = parsed!.scopes.find((s) => s.kind === 'Namespace');
+    const classScope = parsed!.scopes.find((s) => s.kind === 'Class');
+    expect(namespaceScope).toBeDefined();
+    expect(classScope).toBeDefined();
+    expect(classScope!.parent).toBe(namespaceScope!.id);
   });
 
   it('captures classes, interfaces, structs, records, enums as @scope.class', () => {

@@ -294,6 +294,10 @@ export interface ServerInfo {
   version: string;
   launchContext: 'npx' | 'global' | 'local';
   nodeVersion: string;
+  workspace?: {
+    hostPath: string | null;
+    containerPath: string;
+  };
 }
 
 /** Fetch server info (version, launch context). */

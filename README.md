@@ -341,20 +341,16 @@ npm run dev
 
 ## Docker
 
-The official Docker setup ships **two signed images** orchestrated by `docker-compose.yaml`. Each image is published to both **GitHub Container Registry** (GHCR) and **Docker Hub** — same build, same digest, same Cosign signature — so pick whichever registry you prefer:
+The canonical `docker-compose.yaml` pulls published images by default:
 
-| Purpose                                                                | GHCR (default in `docker-compose.yaml`)       | Docker Hub mirror                           |
-| ---------------------------------------------------------------------- | --------------------------------------------- | ------------------------------------------- |
-| CLI / `gitnexus serve` backend (HTTP API on port `4747`, MCP, indexer) | `ghcr.io/abhigyanpatwari/gitnexus:latest`     | `akonlabs/gitnexus:latest`                  |
-| Static web UI (port `4173`)                                            | `ghcr.io/abhigyanpatwari/gitnexus-web:latest` | `akonlabs/gitnexus-web:latest`              |
+| Purpose                                                                | Default image                                  |
+| ---------------------------------------------------------------------- | ---------------------------------------------- |
+| CLI / `gitnexus serve` backend (HTTP API on port `4747`, MCP, indexer) | `ghcr.io/abhigyanpatwari/gitnexus:latest`     |
+| Static web UI (port `4173`)                                            | `ghcr.io/abhigyanpatwari/gitnexus-web:latest` |
+| Attach-only workspace inspector                                        | reuses the server image                        |
 
-> **Heads-up — image rename.** Earlier releases published the web UI under
-> `ghcr.io/abhigyanpatwari/gitnexus`. Starting with the introduction of the
-> bundled backend, that slug now hosts the CLI/server image and the UI moved
-> to `ghcr.io/abhigyanpatwari/gitnexus-web`. The previous tags remain
-> available for pulling, but new versions are only published under the new
-> slugs. Update your `docker run` / compose files accordingly (or just adopt
-> the bundled compose).
+Use `docker-compose.local.yaml` only when you want to build images from this
+checkout.
 
 ### One-command setup
 
@@ -365,6 +361,8 @@ docker compose up -d
 This starts the server on `http://localhost:4747` and the web UI on
 `http://localhost:4173`. The UI auto-detects the server because the browser
 runs on the host and reaches the container via the mapped port.
+Compose uses the finite `/api/info` endpoint for health checks; `/api/heartbeat`
+is an SSE stream for browser liveness and intentionally stays open.
 
 A named volume (`gitnexus-data`) persists the global registry, indexes, and
 cloned repos at `/data/gitnexus` inside the server container. To make repos on
@@ -372,9 +370,46 @@ your host machine indexable, set `WORKSPACE_DIR` before bringing the stack up:
 
 ```bash
 WORKSPACE_DIR=$HOME/code docker compose up -d
-# Inside the server container the directory is mounted read-only at /workspace.
+# Inside the server container the directory is mounted at /workspace.
 docker compose exec gitnexus-server gitnexus index /workspace/my-repo
 ```
+
+On Docker Desktop for Windows, set `WORKSPACE_DIR` to the host parent directory
+using a Docker-friendly absolute path, then enter `/workspace/<repo>` in the web
+UI. For example, `WORKSPACE_DIR=D:/work/repos` exposes
+`D:/work/repos/sample-repo` as `/workspace/sample-repo`. The server also translates
+host paths under `WORKSPACE_DIR` when they are pasted into the analyze form.
+In Docker, generated indexes are stored in the `gitnexus-data` volume under
+`/data/gitnexus/indexes` instead of writing LadybugDB files onto the host bind
+mount.
+
+To inspect exactly what the containers can see, start the optional workspace
+helper profile and attach a shell:
+
+```bash
+WORKSPACE_DIR=$HOME/code docker compose --profile workspace up -d
+docker compose exec gitnexus-workspace sh
+ls -la /workspace
+ls -la /data/gitnexus
+```
+
+The workspace helper uses the same server image and mounts `/workspace`
+plus `/data/gitnexus` read-only for inspection. It does not expose the
+repository root unless you set `WORKSPACE_DIR` to that path yourself.
+
+### Local Build
+
+To build and run the server and web UI from the current checkout, layer the
+local-build override on top of the canonical compose file:
+
+```bash
+docker compose -f docker-compose.yaml -f docker-compose.local.yaml up -d --build
+```
+
+The override builds `Dockerfile.cli` as `gitnexus-server:local` and
+`Dockerfile.web` as `gitnexus-web:local`. It keeps the same ports, volumes,
+workspace path translation, `/data/gitnexus/indexes` storage, and optional
+workspace helper behavior as the canonical pull-based stack.
 
 ### Direct `docker run`
 
@@ -495,7 +530,8 @@ clusters actually need.
 
 - [Dockerfile.web](Dockerfile.web) — builds `gitnexus-shared` and `gitnexus-web`, then serves the production frontend.
 - [Dockerfile.cli](Dockerfile.cli) — builds the CLI/server (with its native deps) and runs `gitnexus serve --host 0.0.0.0`.
-- [docker-compose.yaml](docker-compose.yaml) — starts both signed images side by side.
+- [docker-compose.yaml](docker-compose.yaml) — starts the canonical pull-based stack.
+- [docker-compose.local.yaml](docker-compose.local.yaml) — optional override for building images from this checkout.
 - [.env.example](.env.example) — overrides for image names, container names, ports, and the workspace mount.
 
 The web UI uses the same indexing pipeline as the CLI but runs entirely in WebAssembly (Tree-sitter WASM, LadybugDB WASM, in-browser embeddings). It's great for quick exploration but limited by browser memory for larger repos.

@@ -57,6 +57,18 @@ Format: **Trigger → Instruction → Reason**. Append new Signs when the same m
 - **Do:** Stop overlapping processes (one writer at a time). Retry analyze or restart MCP.
 - **Why:** Embedded DB expects single-process ownership.
 
+### C# scope extraction warnings
+
+- **Trigger:** Analyze prints `scope extraction failed for ...` on `.cs` files.
+- **Do:** Re-run with `GITNEXUS_SCOPE_DEBUG=1` to include stack/context in warnings. If the warning mentions parentless namespaces, inspect `gitnexus/src/core/ingestion/languages/csharp/captures.ts`; C# module and file-scoped namespace ranges are normalized there before shared scope-tree validation.
+- **Why:** Scope extraction is intentionally non-fatal so legacy parsing can continue, but migrated C# resolution depends on valid semantic scope ranges.
+
+### Worker sub-batch timeout
+
+- **Trigger:** Analyze prints `Worker ... sub-batch timed out`.
+- **Do:** Let the worker pool retry smaller chunks first. If a single-file retry still times out, inspect that file for pathological parser input or use the existing large-file skip controls.
+- **Why:** Parallel parsing should degrade by shrinking work before falling back to slower sequential parsing.
+
 ---
 
 ## Publishing & supply chain

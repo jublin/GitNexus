@@ -15,6 +15,9 @@
  *     under distinct node types (`namespace_declaration` vs
  *     `file_scoped_namespace_declaration`); both map to
  *     `@scope.namespace` since the scope semantics are identical.
+ *     `captures.ts` then normalizes ranges: `Module` is synthesized
+ *     as a GitNexus container and file-scoped namespaces extend through
+ *     the declarations they govern.
  *   - `partial class X` splits a Class def across files. Each file
  *     emits its own `@declaration.class`; cross-file resolution is
  *     handled at the graph-bridge layer via the qualified-name key.

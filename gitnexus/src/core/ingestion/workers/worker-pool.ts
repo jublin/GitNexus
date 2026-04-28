@@ -164,6 +164,7 @@ export const createWorkerPool = (
   const workers: Worker[] = [];
   let poolBroken = false;
   let poolFailure: Error | undefined;
+  let terminated = false;
 
   for (let i = 0; i < size; i++) {
     workers.push(new Worker(workerUrl));
@@ -173,6 +174,9 @@ export const createWorkerPool = (
     items: TInput[],
     onProgress?: (filesProcessed: number) => void,
   ): Promise<TResult[]> => {
+    if (terminated) {
+      return Promise.reject(new Error('Worker pool has been terminated.'));
+    }
     if (poolBroken) {
       const reason = poolFailure ? `: ${poolFailure.message}` : '';
       return Promise.reject(
@@ -415,6 +419,7 @@ export const createWorkerPool = (
   };
 
   const terminate = async (): Promise<void> => {
+    terminated = true;
     await Promise.all(workers.map((w) => w.terminate()));
     workers.length = 0;
   };
